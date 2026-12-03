@@ -3,26 +3,28 @@
 ;;;; -- Optional SBCL cancellation ownership diagnostic --
 
 #+sbcl
-(defun test-stage-handoff-reproduce (&key defer-p)
-  "Interrupt the exact prepared-handle return-to-registration window.
-Temporarily gate the internal entry constructor; run this diagnostic alone.
-The fixture allocates no external assets. DEFER-P models application-owned SBCL
-interruption deferral through retaining the returned set."
+(defun test-stage-handoff-reproduce (mode)
+  "Interrupt the return of a prepared handle to the staging journal."
   (let* ((backend    (test-backend-make "async-handoff"))
+         (resource   (test-backend-resource backend))
+         (stage      (callback-resource--stage resource))
          (ready      (bordeaux-threads:make-semaphore))
          (release    (bordeaux-threads:make-semaphore))
-         (original   (symbol-function 'change-entry--make))
+         (request    (test-request backend))
          (outcome    nil)
          (discards   nil)
          (retained-p nil)
+         (in-scope-p nil)
          (thread     nil))
+    (setf (slot-value resource 'stage)
+          (lambda (resource context &key base-revision operations)
+            (let ((change (funcall stage resource context :base-revision base-revision
+                                                          :operations    operations)))
+              (bordeaux-threads:signal-semaphore ready)
+              (test-wait release)
+              change)))
     (unwind-protect
          (progn
-           (setf (symbol-function 'change-entry--make)
-                 (lambda (change)
-                   (bordeaux-threads:signal-semaphore ready)
-                   (test-wait release)
-                   (funcall original change)))
            (setf thread
                  (test-thread
                   (lambda ()
@@ -30,34 +32,57 @@ interruption deferral through retaining the returned set."
                       (unwind-protect
                            (setf outcome
                                  (catch 'handoff-cancelled
-                                   (if defer-p
-                                       (sb-sys:without-interrupts
-                                         (setf set (test-stage (list backend))))
-                                       (setf set (test-stage (list backend))))))
+                                   (ecase mode
+                                     (:unprotected
+                                      (setf set (change-set-stage (list request) ':allowed)))
+                                     (:application
+                                      (sb-sys:without-interrupts
+                                        (setf set (change-set-stage (list request) ':allowed))))
+                                     (:scoped
+                                      (call-with-staged-change-set
+                                       (list request) ':allowed
+                                       (lambda (staged)
+                                         (declare (ignore staged))
+                                         ;; Keep the callback active until the interrupt exits it.
+                                         (test-wait release)))))))
                         (setf retained-p (not (null set)))
                         (when set (change-set-abort set))
                         (setf discards (count ':discard *test-events* :key #'second)))))))
            (test-wait ready)
            (bordeaux-threads:interrupt-thread
-            thread (lambda () (throw 'handoff-cancelled ':cancelled)))
-           (when defer-p (bordeaux-threads:signal-semaphore release))
+            thread (lambda ()
+                     (setf in-scope-p (not (null *test-scopes*)))
+                     (throw 'handoff-cancelled ':cancelled)))
+           (unless (eq mode ':unprotected)
+             (bordeaux-threads:signal-semaphore release))
            (let ((result (bordeaux-threads:join-thread thread)))
              (setf thread nil)
              (unless (eq result ':success) (error result)))
-           (list :outcome outcome :retained-set retained-p :discards discards))
+           (list :outcome outcome :retained-set retained-p :discards discards
+                 :interrupted-in-scope in-scope-p))
       (bordeaux-threads:signal-semaphore release)
-      (when thread (bordeaux-threads:join-thread thread))
-      (setf (symbol-function 'change-entry--make) original))))
+      (when thread (bordeaux-threads:join-thread thread)))))
+
+#+sbcl
+(defun test-scoped-asynchronous-stage-handoff ()
+  "Test that a pending interrupt leaves one prepared handle for automatic abort."
+  (let ((result (test-stage-handoff-reproduce ':scoped)))
+    (test-check (eq (getf result :outcome) ':cancelled))
+    (test-check (not (getf result :interrupted-in-scope))
+                "the interrupt runs after staging leaves backend scopes")
+    (test-check (= (getf result :discards) 1)
+                "automatic abort releases the prepared handle once")
+    result))
 
 #+sbcl
 (defun reproduce-asynchronous-stage-handoff ()
-  "Report the unprotected handoff and verify application-owned cancellation deferral.
-Load cl-resources/tests and this file, then call this function by itself."
-  (let ((unprotected (test-stage-handoff-reproduce))
-        (protected   (test-stage-handoff-reproduce :defer-p t)))
+  "Compare raw staging, caller-owned deferral and scoped staging under interruption."
+  (let ((unprotected (test-stage-handoff-reproduce ':unprotected))
+        (protected   (test-stage-handoff-reproduce ':application)))
     (test-check (eq (getf protected :outcome) ':cancelled))
     (test-check (getf protected :retained-set)
                 "application captures the set before deferred cancellation")
     (test-check (= (getf protected :discards) 1)
                 "the retained set owns and releases its prepared handle")
-    (list :unprotected unprotected :application-deferral protected)))
+    (list :unprotected unprotected :application-deferral protected
+          :scoped (test-scoped-asynchronous-stage-handoff))))
