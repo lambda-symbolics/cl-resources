@@ -406,21 +406,47 @@ Completed steps are not repeated. Use the retained set in change-set-error."
                  set (eq (change-set-state set) ':cleanup-required))))))
      set)))
 
+(defun call-with-staged-change-set (requests context function &key publisher)
+  "Stage REQUESTS in CONTEXT and call FUNCTION with the staged set.
+Pass PUBLISHER to CHANGE-SET-STAGE and return all values from FUNCTION.
+If the set is still staged on exit, abort it. On SBCL, mask deferrable
+interrupts during staging and automatic abort. Run FUNCTION in the same
+interrupt state as at entry. Elsewhere, use UNWIND-PROTECT without deferral."
+  (check-type function function)
+  (flet ((call-with-set (callback)
+           (let ((set   (change-set-stage requests context :publisher publisher))
+                 (cause nil))
+             (unwind-protect
+                  (handler-bind ((error (lambda (condition) (setf cause condition))))
+                    (funcall callback set))
+               ;; Commit may fail before acquiring backend scopes. Transfer
+               ;; ownership to a recovery condition if discard cannot enter either.
+               (change-set--call-serialized
+                set (lambda ()
+                      (when (eq (change-set-state set) ':staged)
+                        (change-set--release-unreturned set cause nil))))))))
+    #+sbcl
+    (let ((interrupts-enabled-p sb-sys:*interrupts-enabled*))
+      (sb-sys:without-interrupts
+        (flet ((run (set)
+                 ;; Preserve the incoming interrupt mask and permission
+                 ;; to enable interrupts.
+                 (if interrupts-enabled-p
+                     (sb-sys:with-local-interrupts (funcall function set))
+                     (sb-sys:allow-with-interrupts (funcall function set)))))
+          (declare (dynamic-extent #'run))
+          (call-with-set #'run))))
+    #-sbcl
+    (call-with-set function)))
+
 (defmethod resource-apply-operations ((resource resource) context
-                                      &key base-revision operations)
+                                     &key base-revision operations)
   "Use the staged protocol for a revision-gated single-resource mutation."
-  (let ((set (change-set-stage
-              (list (make-resource-change resource
-                                          :base-revision base-revision
-                                          :operations    operations))
-              context))
-        (cause nil))
-    (unwind-protect
-         (handler-bind ((error (lambda (condition) (setf cause condition))))
-           (change-set-commit set)
-           (first (change-set-observations set)))
-      ;; Commit owns compensation only after entering all backend scopes.
-      ;; Unlike an explicit commit caller, our caller has no set to abort.
-      (when (eq (change-set-state set) ':staged)
-        (change-set--call-serialized
-         set (lambda () (change-set--release-unreturned set cause nil)))))))
+  (call-with-staged-change-set
+   (list (make-resource-change resource
+                               :base-revision base-revision
+                               :operations    operations))
+   context
+   (lambda (set)
+     (change-set-commit set)
+     (first (change-set-observations set)))))

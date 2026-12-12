@@ -7,6 +7,7 @@ commit or recover changes to several resources at once.")
    #:resource-observation-uri #:resource-observation-revision
    #:resource-observation-content #:resource-observation-metadata
    #:resource-uri-parse #:resource-capabilities #:resource-observe
+   #:resource-uri-encode #:resource-uri-decode #:resource-uri-unreserved-octet-p
    #:resource-apply-operations #:resource-check-revision
    #:resource-resolver #:resource-resolver-scheme #:resource-resolver-resolve
    #:resource-registry #:make-resource-registry #:resource-registry-register
@@ -29,5 +30,6 @@ commit or recover changes to several resources at once.")
    #:prepared-change-discard #:prepared-change-finalize
    #:change-set #:change-set-state #:change-set-observations
    #:change-set-stage #:change-set-commit #:change-set-abort #:change-set-recover
+   #:call-with-staged-change-set
    #:callback-resource #:callback-resolver #:callback-prepared-change
    #:callback-argument-invalid #:callback-argument-invalid-argument))

@@ -118,8 +118,10 @@
                (resource-apply-operations resource ':allowed
                                           :base-revision "v0" :operations '(10))))
         (ecase mode
-          (:error (test-condition 'test-injected-failure #'mutate))
-          (:throw (test-check (eq (catch 'apply-exit (mutate)) ':interrupted)))
+          (:error
+           (test-condition 'test-injected-failure #'mutate))
+          (:throw
+           (test-check (eq (catch 'apply-exit (mutate)) ':interrupted)))
           (:reacquire-error
            (let* ((condition (test-condition 'change-set-error #'mutate))
                   (set       (change-set-error-set condition)))
@@ -147,3 +149,91 @@
     (test-check (equal (loop for (uri step) in (reverse *test-events*)
                              when (eq step ':discard) collect uri)
                        '("test:m" "test:a" "test:z")))))
+
+(defun test-call-with-staged-change-set ()
+  "Test that scoped staging preserves callback results and interrupt state."
+  (let* ((backend (test-backend-make "staged-scope"))
+         (context ':allowed)
+         (set     nil))
+    (flet ((run (function &key publisher)
+             (call-with-staged-change-set
+              (list (test-request backend)) context
+              (lambda (staged)
+                (setf set staged)
+                (test-check (eq (change-set-state staged) ':staged))
+                (funcall function staged))
+              :publisher publisher)))
+      (let ((*test-events* nil)
+            (publications  nil))
+        (multiple-value-bind (committed observations)
+            (run #'change-set-commit
+                 :publisher (lambda (published-set published-observations published-context)
+                              (push (list published-set published-observations published-context)
+                                    publications)))
+          (test-check (eq committed set))
+          (test-check (consp observations))
+          (test-check (eq observations (change-set-observations set)))
+          (test-check (= (length publications) 1))
+          (destructuring-bind (published-set published-observations published-context)
+              (first publications)
+            (test-check (eq published-set set))
+            (test-check (eq published-observations observations))
+            (test-check (eq published-context context))))
+        (test-check (eq (change-set-state set) ':committed))
+        (test-check (zerop (count ':discard *test-events* :key #'second))))
+      (dolist (exit '(:values :no-values :error :throw :abort))
+        (let ((*test-events* nil))
+          (ecase exit
+            (:values
+             (let ((values (multiple-value-list
+                            (run (lambda (set)
+                                   (declare (ignore set))
+                                   (values ':one nil ':three))))))
+               (test-check (equal values '(:one nil :three)))))
+            (:no-values
+             (let ((values (multiple-value-list
+                            (run (lambda (set)
+                                   (declare (ignore set))
+                                   (values))))))
+               (test-check (null values))))
+            (:error
+             (let* ((failure (make-condition 'test-injected-failure :step ':callback))
+                    (caught  (test-condition 'test-injected-failure
+                                             (lambda ()
+                                               (run (lambda (set)
+                                                      (declare (ignore set))
+                                                      (error failure)))))))
+               (test-check (eq failure caught))))
+            (:throw
+             (let ((result (catch 'staged-scope-exit
+                             (run (lambda (set)
+                                    (declare (ignore set))
+                                    (throw 'staged-scope-exit ':thrown))))))
+               (test-check (eq result ':thrown))))
+            (:abort
+             (test-check (eq (run #'change-set-abort) set))))
+          (test-check (eq (change-set-state set) ':aborted))
+          (test-check (= (count ':discard *test-events* :key #'second) 1)
+                      (format nil "one discard on ~S" exit))))
+      (let ((*test-events* nil))
+        (test-fail-at backend ':discard)
+        (let ((condition (test-condition 'change-set-error
+                                         (lambda () (run (constantly nil))))))
+          (test-check (eq (change-set-error-set condition) set))
+          (test-check (eq (change-set-state set) ':recovery-required))
+          (test-check (= (count ':discard *test-events* :key #'second) 1))
+          (change-set-recover set)
+          (test-check (eq (change-set-state set) ':aborted))
+          (test-check (= (count ':discard *test-events* :key #'second) 2))))
+      #+sbcl
+      (flet ((check-interrupt-state (enabled-p can-enable-p)
+               (run (lambda (set)
+                      (declare (ignore set))
+                      (test-check (eq sb-sys:*interrupts-enabled* enabled-p))
+                      (sb-sys:with-interrupts
+                        (test-check (eq sb-sys:*interrupts-enabled* can-enable-p)))))))
+        (check-interrupt-state t t)
+        (sb-sys:without-interrupts
+          (check-interrupt-state nil nil)
+          (sb-sys:allow-with-interrupts
+            (check-interrupt-state nil t)))))))
