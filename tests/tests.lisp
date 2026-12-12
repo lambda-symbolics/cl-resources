@@ -695,5 +695,6 @@
     (test-caller-scoped-revision-guard)
     (test-concurrent-lifecycle)
     (test-stage-scope-ownership)
+    (test-apply-scope-ownership)
     (format t "~&cl-resources: ~D checks passed.~%" *test-checks*)
     *test-checks*))

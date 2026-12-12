@@ -410,6 +410,14 @@ Completed steps are not repeated. Use the retained set in change-set-error."
               (list (make-resource-change resource
                                           :base-revision base-revision
                                           :operations    operations))
-              context)))
-    (change-set-commit set)
-    (first (change-set-observations set))))
+              context))
+        (cause nil))
+    (unwind-protect
+         (handler-bind ((error (lambda (condition) (setf cause condition))))
+           (change-set-commit set)
+           (first (change-set-observations set)))
+      ;; Commit owns compensation only after entering all backend scopes.
+      ;; Unlike an explicit commit caller, our caller has no set to abort.
+      (when (eq (change-set-state set) ':staged)
+        (change-set--call-serialized
+         set (lambda () (change-set--release-unreturned set cause nil)))))))
