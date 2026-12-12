@@ -293,7 +293,8 @@ atomically publish or signal without externally visible partial publication."
               (change-set--with-scopes
                set
                (lambda ()
-                 (let ((prepared-p nil))
+                 (let ((prepared-p nil)
+                       (tail       nil))
                    (unwind-protect
                         (progn
                           ;; Validate every revision before allocating any payload.
@@ -312,9 +313,11 @@ atomically publish or signal without externally visible partial publication."
                                        :uri    (resource-uri resource)
                                        :reason "stage must return a prepared-change"))
                               ;; Retain malformed returned handles for cleanup as well.
-                              (setf (change-set--entries set)
-                                    (append (change-set--entries set)
-                                            (list (change-entry--make change))))
+                              (let ((cell (list (change-entry--make change))))
+                                (if tail
+                                    (setf (rest tail) cell)
+                                    (setf (change-set--entries set) cell))
+                                (setf tail cell))
                               (unless (and (eq resource (prepared-change-resource change))
                                            (equal (resource-change-base-revision request)
                                                   (prepared-change-base-revision change)))

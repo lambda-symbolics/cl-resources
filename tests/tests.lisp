@@ -696,5 +696,6 @@
     (test-concurrent-lifecycle)
     (test-stage-scope-ownership)
     (test-apply-scope-ownership)
+    (test-stage-journal-order)
     (format t "~&cl-resources: ~D checks passed.~%" *test-checks*)
     *test-checks*))

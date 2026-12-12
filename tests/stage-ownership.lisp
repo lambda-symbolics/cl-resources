@@ -132,3 +132,18 @@
       (test-check (equal (mapcar #'second (subseq *test-events* 0 3))
                          '(:unlock :discard :lock)))
       (test-check (zerop (test-backend-value backend))))))
+
+(defun test-stage-journal-order ()
+  "Discard even the mismatched last handle, in reverse request order."
+  (let* ((*test-events* nil)
+         (backends      (mapcar #'test-backend-make '("z" "a" "m")))
+         (resource      (test-backend-resource (third backends)))
+         (stage         (callback-resource--stage resource)))
+    (setf (slot-value resource 'stage)
+          (lambda (resource context &key base-revision operations)
+            (declare (ignore base-revision))
+            (funcall stage resource context :base-revision "wrong" :operations operations)))
+    (test-condition 'resource-protocol-error (lambda () (test-stage backends)))
+    (test-check (equal (loop for (uri step) in (reverse *test-events*)
+                             when (eq step ':discard) collect uri)
+                       '("test:m" "test:a" "test:z")))))
