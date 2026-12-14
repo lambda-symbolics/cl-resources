@@ -306,4 +306,4 @@ interrupted cleanup, rejected scope callbacks, malformed prepared handles and
 exact byte restoration of real files after partial installation. Real concurrent
 callers exercise empty-set publication and abort queued behind publication.
 
-ISC license, copyright 2026 Lambda Symbolics.
+COLL-Attribution license, copyright 2026 Lambda Symbolics OÜ.
